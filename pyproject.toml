@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "argus"
 version = "0.1.0"
-description = "Raspberry Pi wearable image memory RAG prototype"
+description = "Local-first episodic memory for wearable camera projects and Cleo assistant integration"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
