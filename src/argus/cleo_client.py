@@ -8,7 +8,7 @@ import requests
 class CleoArgusClient:
     """Small adapter Cleo can use to talk to a running Argus service."""
 
-    base_url: str = "http://127.0.0.1:8000"
+    base_url: str = "http://127.0.0.1:8010"
     timeout: float = 60.0
 
     def manifest(self) -> dict[str, Any]:

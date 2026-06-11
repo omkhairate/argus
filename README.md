@@ -119,13 +119,14 @@ The capture loop uses `libcamera-still`, stores timestamp metadata beside each i
 Argus is designed to be Cleo’s episodic-memory module. Cleo can discover the add-on:
 
 ```bash
-curl http://127.0.0.1:8000/addon/manifest
+uvicorn argus.api:app --host 127.0.0.1 --port 8010
+curl http://127.0.0.1:8010/addon/manifest
 ```
 
 And ask memory questions:
 
 ```bash
-curl http://127.0.0.1:8000/addon/query \
+curl http://127.0.0.1:8010/addon/query \
   -H "Content-Type: application/json" \
   -d '{"query":"what did I do after lunch?","limit":8}'
 ```
@@ -135,12 +136,14 @@ Python adapter:
 ```python
 from argus.cleo_client import CleoArgusClient
 
-argus = CleoArgusClient("http://127.0.0.1:8000")
+argus = CleoArgusClient("http://127.0.0.1:8010")
 result = argus.query_memory("where did I leave my keys?")
 print(result["answer"])
 ```
 
 See [docs/cleo-addon.md](docs/cleo-addon.md) for the add-on contract.
+
+Cleo can also ingest its own context into Argus, sync Argus graph nodes into Cleo's brain graph, and pause or resume wearable capture through Argus privacy controls.
 
 ## Configuration
 

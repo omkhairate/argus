@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
 from argus.cleo_client import CleoArgusClient
-from argus.models import MemoryRecord
+from argus.models import GraphEdge, GraphNode, MemoryRecord
 from argus.pipeline import MemoryPipeline
 from argus.store import MemoryStore
 
@@ -96,3 +96,68 @@ def test_cleo_argus_client_shapes_query_request(monkeypatch):
             3,
         )
     ]
+
+
+def test_store_privacy_delete_and_graph(tmp_path):
+    store = MemoryStore(tmp_path / "memory.sqlite3")
+    first = MemoryRecord(
+        id="first",
+        captured_at=datetime(2026, 6, 11, 9, 0, tzinfo=timezone.utc),
+        caption="morning desk",
+    )
+    second = MemoryRecord(
+        id="second",
+        captured_at=datetime(2026, 6, 11, 11, 0, tzinfo=timezone.utc),
+        caption="lab meeting",
+    )
+    store.add(first, [1.0, 0.0])
+    store.add(second, [0.0, 1.0])
+
+    store.set_capture_enabled(False, "private space")
+    assert store.capture_enabled() is False
+    assert store.get_setting("capture_reason") == "private space"
+
+    store.upsert_graph_node(GraphNode(id="person:cleo", label="Cleo", type="assistant"))
+    store.upsert_graph_node(GraphNode(id="place:lab", label="Lab", type="place"))
+    store.upsert_graph_edge(
+        GraphEdge(
+            id="edge:cleo-lab",
+            source_id="person:cleo",
+            target_id="place:lab",
+            relation="visited",
+            evidence_memory_id="second",
+        )
+    )
+    nodes, edges = store.graph()
+    assert [node.id for node in nodes] == ["person:cleo", "place:lab"]
+    assert edges[0].relation == "visited"
+
+    deleted = store.delete_between(
+        datetime(2026, 6, 11, 8, 0, tzinfo=timezone.utc),
+        datetime(2026, 6, 11, 10, 0, tzinfo=timezone.utc),
+    )
+
+    assert deleted == 1
+    assert store.get("first") is None
+    assert store.get("second") is not None
+
+
+def test_pipeline_summarizes_day(tmp_path):
+    pipeline = MemoryPipeline(
+        settings=SettingsStub(tmp_path / "images"),
+        store=MemoryStore(tmp_path / "memory.sqlite3"),
+        captions=StaticCaptionProvider(),
+        embeddings=KeywordEmbeddingProvider(),
+        answers=EchoAnswerProvider(),
+    )
+    pipeline.add_text_event(
+        "desk with notebook and red mug",
+        source="note",
+        happened_at=datetime(2026, 6, 11, 9, 0),
+    )
+
+    result = pipeline.summarize_day(datetime(2026, 6, 11).date())
+
+    assert result.date == "2026-06-11"
+    assert "Summarize this day" in result.summary
+    assert "red mug" in result.summary

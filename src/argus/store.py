@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from argus.models import MemoryRecord, SearchHit
+from argus.models import GraphEdge, GraphNode, MemoryRecord, SearchHit
 
 
 class MemoryStore:
@@ -35,6 +35,38 @@ class MemoryStore:
                 """
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_captured_at ON memories(captured_at)")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS graph_nodes (
+                    id TEXT PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    metadata_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS graph_edges (
+                    id TEXT PRIMARY KEY,
+                    source_id TEXT NOT NULL,
+                    target_id TEXT NOT NULL,
+                    relation TEXT NOT NULL,
+                    evidence_memory_id TEXT,
+                    metadata_json TEXT NOT NULL,
+                    FOREIGN KEY(source_id) REFERENCES graph_nodes(id),
+                    FOREIGN KEY(target_id) REFERENCES graph_nodes(id)
+                )
+                """
+            )
 
     def add(self, record: MemoryRecord, embedding: list[float]) -> None:
         with self._connect() as conn:
@@ -68,6 +100,39 @@ class MemoryStore:
             row = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
         return self._row_to_record(row) if row else None
 
+    def between(self, start: datetime, end: datetime) -> list[MemoryRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM memories
+                WHERE captured_at >= ? AND captured_at < ?
+                ORDER BY captured_at ASC
+                """,
+                (start.isoformat(), end.isoformat()),
+            ).fetchall()
+        return [self._row_to_record(row) for row in rows]
+
+    def delete_between(self, start: datetime, end: datetime) -> int:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT image_path FROM memories
+                WHERE captured_at >= ? AND captured_at < ?
+                """,
+                (start.isoformat(), end.isoformat()),
+            ).fetchall()
+            result = conn.execute(
+                """
+                DELETE FROM memories
+                WHERE captured_at >= ? AND captured_at < ?
+                """,
+                (start.isoformat(), end.isoformat()),
+            )
+        for row in rows:
+            if row["image_path"]:
+                Path(row["image_path"]).unlink(missing_ok=True)
+        return int(result.rowcount or 0)
+
     def search(self, query_embedding: list[float], limit: int = 8) -> list[SearchHit]:
         query = np.array(query_embedding, dtype=np.float32)
         query_norm = float(np.linalg.norm(query))
@@ -85,6 +150,65 @@ class MemoryStore:
 
         return sorted(hits, key=lambda hit: hit.score, reverse=True)[:limit]
 
+    def capture_enabled(self) -> bool:
+        return self.get_setting("capture_enabled", "true") == "true"
+
+    def set_capture_enabled(self, enabled: bool, reason: str | None = None) -> None:
+        self.set_setting("capture_enabled", "true" if enabled else "false")
+        if reason:
+            self.set_setting("capture_reason", reason)
+
+    def get_setting(self, key: str, default: str = "") -> str:
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                (key, value),
+            )
+
+    def upsert_graph_node(self, node: GraphNode) -> GraphNode:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO graph_nodes (id, label, type, metadata_json)
+                VALUES (?, ?, ?, ?)
+                """,
+                (node.id, node.label, node.type, json.dumps(node.metadata, sort_keys=True)),
+            )
+        return node
+
+    def upsert_graph_edge(self, edge: GraphEdge) -> GraphEdge:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO graph_edges
+                    (id, source_id, target_id, relation, evidence_memory_id, metadata_json)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    edge.id,
+                    edge.source_id,
+                    edge.target_id,
+                    edge.relation,
+                    edge.evidence_memory_id,
+                    json.dumps(edge.metadata, sort_keys=True),
+                ),
+            )
+        return edge
+
+    def graph(self) -> tuple[list[GraphNode], list[GraphEdge]]:
+        with self._connect() as conn:
+            node_rows = conn.execute("SELECT * FROM graph_nodes ORDER BY label").fetchall()
+            edge_rows = conn.execute("SELECT * FROM graph_edges ORDER BY relation").fetchall()
+        return (
+            [self._row_to_graph_node(row) for row in node_rows],
+            [self._row_to_graph_edge(row) for row in edge_rows],
+        )
+
     @staticmethod
     def _row_to_record(row: sqlite3.Row) -> MemoryRecord:
         return MemoryRecord(
@@ -93,6 +217,26 @@ class MemoryStore:
             image_path=Path(row["image_path"]) if row["image_path"] else None,
             caption=row["caption"],
             source=row["source"],
+            metadata=json.loads(row["metadata_json"]),
+        )
+
+    @staticmethod
+    def _row_to_graph_node(row: sqlite3.Row) -> GraphNode:
+        return GraphNode(
+            id=row["id"],
+            label=row["label"],
+            type=row["type"],
+            metadata=json.loads(row["metadata_json"]),
+        )
+
+    @staticmethod
+    def _row_to_graph_edge(row: sqlite3.Row) -> GraphEdge:
+        return GraphEdge(
+            id=row["id"],
+            source_id=row["source_id"],
+            target_id=row["target_id"],
+            relation=row["relation"],
+            evidence_memory_id=row["evidence_memory_id"],
             metadata=json.loads(row["metadata_json"]),
         )
 

@@ -1,18 +1,36 @@
 import tempfile
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from argus.app_factory import get_pipeline
 from argus.config import get_settings
+from argus.models import GraphEdge, GraphNode
 
 app = FastAPI(title="Argus")
 static_dir = Path(__file__).resolve().parent / "web"
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+
+class AddonQuery(BaseModel):
+    query: str
+    limit: int = 8
+
+
+class AddonContext(BaseModel):
+    text: str
+    source: str = "cleo"
+    happened_at: str | None = None
+    metadata: dict[str, str] = Field(default_factory=dict)
+
+
+class CaptureStateUpdate(BaseModel):
+    enabled: bool
+    reason: str | None = None
 
 
 @app.get("/")
@@ -23,11 +41,6 @@ def index():
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
-
-
-class AddonQuery(BaseModel):
-    query: str
-    limit: int = 8
 
 
 @app.get("/addon/manifest")
@@ -44,6 +57,10 @@ def addon_manifest():
             "memory_question_answering",
             "calendar_context_import",
             "mail_context_import",
+            "cleo_context_ingest",
+            "day_summary",
+            "privacy_controls",
+            "knowledge_graph_sync",
         ],
         "tools": [
             {
@@ -61,6 +78,24 @@ def addon_manifest():
                 },
             },
             {
+                "name": "argus.ingest_context",
+                "method": "POST",
+                "path": "/addon/context",
+                "description": "Store Cleo context, notes, or conversation events in Argus memory.",
+            },
+            {
+                "name": "argus.summarize_day",
+                "method": "GET",
+                "path": "/addon/summary",
+                "description": "Summarize one day from Argus timeline records.",
+            },
+            {
+                "name": "argus.sync_graph",
+                "method": "GET",
+                "path": "/graph",
+                "description": "Read Argus knowledge graph nodes and relationships.",
+            },
+            {
                 "name": "argus.recent_memories",
                 "method": "GET",
                 "path": "/memories/recent",
@@ -74,6 +109,18 @@ def addon_manifest():
             },
         ],
     }
+
+
+@app.post("/addon/context")
+def addon_context(payload: AddonContext):
+    happened_at = datetime.fromisoformat(payload.happened_at) if payload.happened_at else None
+    record = get_pipeline().add_text_event(
+        payload.text,
+        payload.source,
+        happened_at=happened_at,
+        metadata=payload.metadata,
+    )
+    return record.model_dump(mode="json")
 
 
 @app.post("/addon/query")
@@ -98,12 +145,37 @@ def addon_query(payload: AddonQuery):
     }
 
 
+@app.get("/addon/summary")
+def addon_summary(day: str | None = None):
+    target = date.fromisoformat(day) if day else datetime.now().date()
+    return get_pipeline().summarize_day(target).model_dump(mode="json")
+
+
+@app.get("/privacy/capture")
+def capture_state():
+    store = get_pipeline().store
+    return {
+        "enabled": store.capture_enabled(),
+        "reason": store.get_setting("capture_reason", ""),
+    }
+
+
+@app.post("/privacy/capture")
+def set_capture_state(payload: CaptureStateUpdate):
+    store = get_pipeline().store
+    store.set_capture_enabled(payload.enabled, payload.reason)
+    return capture_state()
+
+
 @app.post("/memories/images")
 async def ingest_image(
     image: UploadFile = File(...),
     captured_at: str | None = Form(default=None),
     device_id: str | None = Form(default=None),
 ):
+    if not get_pipeline().store.capture_enabled():
+        raise HTTPException(status_code=423, detail="Argus capture is paused")
+
     suffix = Path(image.filename or "capture.jpg").suffix or ".jpg"
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp.write(await image.read())
@@ -133,6 +205,15 @@ def recent(limit: int = 20):
     return [record.model_dump(mode="json") for record in get_pipeline().store.recent(limit)]
 
 
+@app.delete("/memories")
+def delete_memories(start: str, end: str):
+    deleted = get_pipeline().store.delete_between(
+        datetime.fromisoformat(start),
+        datetime.fromisoformat(end),
+    )
+    return {"deleted": deleted, "start": start, "end": end}
+
+
 @app.get("/search")
 def search(q: str, limit: int = 8):
     return [
@@ -144,6 +225,25 @@ def search(q: str, limit: int = 8):
 @app.get("/answer")
 def answer(q: str, limit: int = 8):
     return get_pipeline().answer(q, limit=limit).model_dump(mode="json")
+
+
+@app.get("/graph")
+def graph():
+    nodes, edges = get_pipeline().store.graph()
+    return {
+        "nodes": [node.model_dump(mode="json") for node in nodes],
+        "edges": [edge.model_dump(mode="json") for edge in edges],
+    }
+
+
+@app.post("/graph/nodes")
+def upsert_graph_node(node: GraphNode):
+    return get_pipeline().store.upsert_graph_node(node).model_dump(mode="json")
+
+
+@app.post("/graph/edges")
+def upsert_graph_edge(edge: GraphEdge):
+    return get_pipeline().store.upsert_graph_edge(edge).model_dump(mode="json")
 
 
 @app.get("/memories/{memory_id}/image")

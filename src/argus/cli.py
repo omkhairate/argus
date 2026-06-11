@@ -1,9 +1,11 @@
 import argparse
+import json
 from datetime import datetime
 from pathlib import Path
 
 from argus.app_factory import get_pipeline
 from argus.importers import import_ics, import_mbox
+from argus.models import GraphEdge, GraphNode
 
 
 def main() -> None:
@@ -29,6 +31,31 @@ def main() -> None:
     answer = subparsers.add_parser("answer")
     answer.add_argument("question")
     answer.add_argument("--limit", type=int, default=8)
+
+    summary = subparsers.add_parser("summary")
+    summary.add_argument("date")
+
+    capture = subparsers.add_parser("capture")
+    capture.add_argument("state", choices=["on", "off", "status"])
+    capture.add_argument("--reason")
+
+    delete = subparsers.add_parser("delete-range")
+    delete.add_argument("--start", required=True)
+    delete.add_argument("--end", required=True)
+
+    node = subparsers.add_parser("graph-node")
+    node.add_argument("id")
+    node.add_argument("label")
+    node.add_argument("--type", default="entity")
+    node.add_argument("--metadata", default="{}")
+
+    edge = subparsers.add_parser("graph-edge")
+    edge.add_argument("id")
+    edge.add_argument("source_id")
+    edge.add_argument("target_id")
+    edge.add_argument("relation")
+    edge.add_argument("--evidence-memory-id")
+    edge.add_argument("--metadata", default="{}")
 
     search = subparsers.add_parser("search")
     search.add_argument("query")
@@ -60,6 +87,40 @@ def main() -> None:
     elif args.command == "answer":
         result = pipeline.answer(args.question, limit=args.limit)
         print(result.answer)
+    elif args.command == "summary":
+        result = pipeline.summarize_day(datetime.fromisoformat(args.date).date())
+        print(result.summary)
+    elif args.command == "capture":
+        if args.state == "status":
+            print("on" if pipeline.store.capture_enabled() else "off")
+        else:
+            pipeline.store.set_capture_enabled(args.state == "on", args.reason)
+            print(f"capture {args.state}")
+    elif args.command == "delete-range":
+        deleted = pipeline.store.delete_between(
+            datetime.fromisoformat(args.start),
+            datetime.fromisoformat(args.end),
+        )
+        print(f"deleted {deleted} memories")
+    elif args.command == "graph-node":
+        metadata = json.loads(args.metadata)
+        node = pipeline.store.upsert_graph_node(
+            GraphNode(id=args.id, label=args.label, type=args.type, metadata=metadata)
+        )
+        print(node.model_dump_json())
+    elif args.command == "graph-edge":
+        metadata = json.loads(args.metadata)
+        edge = pipeline.store.upsert_graph_edge(
+            GraphEdge(
+                id=args.id,
+                source_id=args.source_id,
+                target_id=args.target_id,
+                relation=args.relation,
+                evidence_memory_id=args.evidence_memory_id,
+                metadata=metadata,
+            )
+        )
+        print(edge.model_dump_json())
     elif args.command == "search":
         for hit in pipeline.search(args.query, limit=args.limit):
             when = hit.record.captured_at.isoformat()

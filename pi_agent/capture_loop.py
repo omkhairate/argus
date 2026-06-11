@@ -37,6 +37,12 @@ def upload_image(backend: str, image_path: Path, metadata_path: Path) -> None:
     response.raise_for_status()
 
 
+def capture_enabled(backend: str) -> bool:
+    response = requests.get(f"{backend.rstrip('/')}/privacy/capture", timeout=10)
+    response.raise_for_status()
+    return bool(response.json().get("enabled", True))
+
+
 def save_metadata(image_path: Path, captured_at: str, device_id: str) -> Path:
     metadata_path = image_path.with_suffix(".json")
     metadata_path.write_text(
@@ -78,6 +84,14 @@ def main() -> None:
             flush_pending(args.backend, args.buffer_dir)
         except Exception as exc:
             print(f"pending upload failed: {exc}", flush=True)
+
+        try:
+            if not capture_enabled(args.backend):
+                print("capture paused by backend privacy control", flush=True)
+                time.sleep(args.interval)
+                continue
+        except Exception as exc:
+            print(f"capture state check failed: {exc}", flush=True)
 
         captured_at = datetime.now(timezone.utc).isoformat()
         image_path = args.buffer_dir / f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.jpg"
