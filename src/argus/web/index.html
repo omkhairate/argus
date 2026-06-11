@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Argus</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div>
+          <h1>Argus</h1>
+          <p>Local memory timeline</p>
+        </div>
+        <button id="refresh" type="button">Refresh</button>
+      </header>
+
+      <section class="ask">
+        <form id="ask-form">
+          <input
+            id="question"
+            name="question"
+            autocomplete="off"
+            placeholder="Ask what happened today..."
+            required
+          />
+          <button type="submit">Ask</button>
+        </form>
+        <article id="answer" class="answer" hidden></article>
+      </section>
+
+      <section class="content">
+        <div>
+          <h2>Timeline</h2>
+          <div id="timeline" class="timeline"></div>
+        </div>
+        <aside>
+          <h2>Matches</h2>
+          <div id="matches" class="matches"></div>
+        </aside>
+      </section>
+    </main>
+    <script src="/static/app.js"></script>
+  </body>
+</html>
